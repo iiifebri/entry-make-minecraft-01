@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tumblequarry — every block you place turns gravity</title>
+    <meta name="description" content="A 2D voxel sandbox where every block you place rotates gravity 90 degrees. Collect six grav-shards before the quarry times you out." />
+    <style>
+      :root {
+        color-scheme: dark;
+        --sky: #05070f;
+        --accent: #5fd6c8;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: var(--sky);
+        overflow: hidden;
+        font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      }
+      #shell {
+        position: fixed;
+        inset: 0;
+        display: grid;
+        place-items: center;
+      }
+      #stage {
+        display: block;
+        width: min(100vw, calc(100vh * 16 / 9));
+        height: min(100vh, calc(100vw * 9 / 16));
+        background: var(--sky);
+        cursor: crosshair;
+        touch-action: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="shell">
+      <canvas id="stage" width="1280" height="720" aria-label="Tumblequarry, a 2D voxel sandbox where every placed block turns gravity"></canvas>
+    </div>
+    <noscript>Tumblequarry needs JavaScript to run.</noscript>
+    <script type="module" src="src/main.js"></script>
+  </body>
+</html>

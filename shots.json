@@ -1,0 +1,27 @@
+{
+  "game": "Tumblequarry",
+  "seed": 7,
+  "size": { "width": 1280, "height": 720 },
+  "shots": [
+    {
+      "file": "1-start.jpg",
+      "query": "shot=start&seed=7",
+      "staged": "title screen, game name and the gravity rule"
+    },
+    {
+      "file": "2-play.jpg",
+      "query": "shot=play&seed=7",
+      "staged": "mid-run with gravity pointing sideways, sand pouring sideways"
+    },
+    {
+      "file": "3-twist.jpg",
+      "query": "shot=twist&seed=7",
+      "staged": "gravity upside down, the player walking the ceiling to a shard"
+    },
+    {
+      "file": "4-end.jpg",
+      "query": "shot=end&seed=7",
+      "staged": "win screen, six shards, score and time left"
+    }
+  ]
+}
