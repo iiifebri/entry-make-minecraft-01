@@ -1,568 +1,534 @@
-// Everything drawn: the sky, the rolling voxel island, shards, loose sand, the walker, the HUD with
-// its gravity compass, and the title, pause, win and lose panels. The world is drawn inside the
-// camera's rolled transform; the player and the HUD are drawn upright on top of it.
+// Drawing: a striped dark sky, flat-coloured voxels rotated by the camera, violet shards, the
+// digger, and a screen-fixed HUD whose compass arrow swings with every placement.
+import { BLOCK, CANVAS_H, CANVAS_W, COLORS, HOTBAR, HOTBAR_LABELS, TILE, WORLD_COLS, WORLD_ROWS } from './config.js';
+import { makeRandom } from './random.js';
 
-import { VIEW, CELL, BLOCKS, AIR, LAVA, PALETTE, HOTBAR, TUNING, SHARD_SCORE } from './config.js';
-import { gravityOf } from './gravity.js';
-import { hash2 } from './random.js';
+const BLOCK_FILL = {
+  [BLOCK.DIRT]: COLORS.dirt,
+  [BLOCK.STONE]: COLORS.stone,
+  [BLOCK.SAND]: COLORS.sand,
+  [BLOCK.PLANK]: COLORS.plank,
+  [BLOCK.BEDROCK]: COLORS.bedrock,
+};
+const BLOCK_LIT = {
+  [BLOCK.DIRT]: COLORS.dirtLit,
+  [BLOCK.STONE]: COLORS.stoneLit,
+  [BLOCK.SAND]: COLORS.sandLit,
+  [BLOCK.PLANK]: COLORS.plankLit,
+  [BLOCK.BEDROCK]: COLORS.bedrockLit,
+};
 
-const FONT = 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
-
-function font(weight, size) {
-  return `${weight} ${size}px ${FONT}`;
-}
+const fmtTime = (seconds) => {
+  const whole = Math.max(0, Math.ceil(seconds));
+  const m = Math.floor(whole / 60);
+  const s = whole % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+};
 
 function roundRect(ctx, x, y, w, h, r) {
+  const radius = Math.min(r, w / 2, h / 2);
   ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.lineTo(x + w - r, y);
-  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-  ctx.lineTo(x + w, y + h - r);
-  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-  ctx.lineTo(x + r, y + h);
-  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
-  ctx.lineTo(x, y + r);
-  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
   ctx.closePath();
 }
 
-function clockText(seconds) {
-  const s = Math.max(0, Math.ceil(seconds));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-}
-
-// ---------------------------------------------------------------- sky
-
-export function drawSky(ctx, time, roll) {
-  const sky = ctx.createLinearGradient(0, 0, 0, VIEW.h);
-  sky.addColorStop(0, PALETTE.skyTop);
-  sky.addColorStop(1, PALETTE.skyBottom);
-  ctx.fillStyle = sky;
-  ctx.fillRect(0, 0, VIEW.w, VIEW.h);
-
-  // Stars sit in the world's frame, so they sweep around as the camera rolls.
-  ctx.save();
-  ctx.translate(VIEW.w / 2, VIEW.h / 2);
-  ctx.rotate(roll * 0.55);
-  for (let i = 0; i < 70; i++) {
-    const x = (hash2(i, 1, 11) - 0.5) * 2400;
-    const y = (hash2(i, 2, 29) - 0.5) * 1600;
-    const twinkle = 0.35 + 0.4 * Math.sin(time * 1.7 + i);
-    const r = 1 + hash2(i, 3, 7) * 1.7;
-    ctx.globalAlpha = Math.min(0.9, Math.max(0.08, twinkle));
-    ctx.fillStyle = i % 5 === 0 ? PALETTE.shard : PALETTE.star;
-    ctx.fillRect(x, y, r, r);
+export class Renderer {
+  constructor(canvas) {
+    this.canvas = canvas;
+    canvas.width = CANVAS_W;
+    canvas.height = CANVAS_H;
+    this.ctx = canvas.getContext('2d');
+    this.compassAngle = Math.PI / 2;
+    const rnd = makeRandom(90210);
+    this.stars = Array.from({ length: 150 }, () => ({
+      x: rnd.range(0, CANVAS_W),
+      y: rnd.range(0, CANVAS_H),
+      r: rnd.range(0.5, 1.9),
+      speed: rnd.range(0.3, 1.4),
+      phase: rnd.range(0, 6.28),
+    }));
+    this.sky = null;
   }
-  ctx.restore();
-  ctx.globalAlpha = 1;
 
-  // Far-off rock silhouettes on their own slower roll, so the frame has depth to turn around in.
-  const rocks = [
-    { x: 90, y: 150, rx: 120, ry: 70 },
-    { x: 1140, y: 210, rx: 95, ry: 58 },
-    { x: 830, y: 60, rx: 70, ry: 40 },
-    { x: 300, y: 600, rx: 110, ry: 62 },
-    { x: 1060, y: 590, rx: 86, ry: 52 },
-  ];
-  ctx.save();
-  ctx.translate(VIEW.w / 2, VIEW.h / 2);
-  ctx.rotate(roll * 0.28);
-  for (const rock of rocks) {
-    const dx = rock.x - VIEW.w / 2;
-    const dy = rock.y - VIEW.h / 2;
-    ctx.fillStyle = 'rgba(17, 27, 47, 0.9)';
-    ctx.beginPath();
-    ctx.ellipse(dx, dy, rock.rx, rock.ry, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(45, 110, 110, 0.18)';
-    ctx.lineWidth = 2;
-    ctx.stroke();
+  draw(game, dt = 1 / 60) {
+    const ctx = this.ctx;
+    const time = game.elapsed;
+    this.drawSky(time);
+    game.camera.begin(ctx, CANVAS_W, CANVAS_H);
+    this.drawWorld(game, time);
+    this.drawShards(game, time);
+    this.drawPlayer(game, time);
+    this.drawAim(game);
+    this.drawRotationRipple(game, time);
+    game.camera.end(ctx);
+
+    if (game.state !== 'title') this.drawHud(game, dt);
+
+    if (game.state === 'title') this.drawTitle(game, time);
+    else if (game.state === 'paused') this.drawPause();
+    else if (game.state === 'won') this.drawWin(game);
+    else if (game.state === 'lost') this.drawLose(game);
   }
-  ctx.restore();
-}
 
-// ---------------------------------------------------------------- world
+  drawSky(time) {
+    const ctx = this.ctx;
+    if (!this.sky) {
+      this.sky = ctx.createLinearGradient(0, 0, 0, CANVAS_H);
+      this.sky.addColorStop(0, COLORS.skyTop);
+      this.sky.addColorStop(1, COLORS.skyBottom);
+    }
+    ctx.fillStyle = this.sky;
+    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+    for (const star of this.stars) {
+      const alpha = 0.25 + 0.55 * (0.5 + 0.5 * Math.sin(time * star.speed + star.phase));
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = COLORS.star;
+      ctx.fillRect(star.x, star.y, star.r, star.r);
+    }
+    ctx.globalAlpha = 1;
+  }
 
-export function drawTerrain(ctx, game) {
-  const { world, camera, time } = game;
-  const view = camera.visibleCells();
-  const x0 = Math.max(0, view.x0);
-  const x1 = Math.min(world.w - 1, view.x1);
-  const y0 = Math.max(0, view.y0);
-  const y1 = Math.min(world.h - 1, view.y1);
-
-  for (let y = y0; y <= y1; y++) {
-    for (let x = x0; x <= x1; x++) {
-      const id = world.get(x, y);
-      if (id === AIR) continue;
-      const block = BLOCKS[id];
-      if (id === LAVA) {
-        const pulse = 0.5 + 0.5 * Math.sin(time * 5 + (x + y) * 0.7);
-        ctx.fillStyle = '#c93a16';
-        ctx.fillRect(x, y, 1, 1);
-        ctx.fillStyle = pulse > 0.5 ? '#ff8a3d' : '#f4562a';
-        ctx.fillRect(x + 0.12, y + 0.12, 0.76, 0.76);
-        ctx.fillStyle = '#ffdf9a';
-        ctx.fillRect(x + 0.28 + pulse * 0.1, y + 0.3 + pulse * 0.12, 0.22, 0.22);
-        continue;
-      }
-      ctx.fillStyle = block.color;
-      ctx.fillRect(x, y, 1, 1);
-      // Two shading strips in world space, so light stays put while the camera rolls.
-      ctx.fillStyle = block.edge;
-      ctx.fillRect(x, y + 0.86, 1, 0.14);
-      ctx.fillRect(x + 0.86, y, 0.14, 1);
-      if (hash2(x, y, 5) > 0.55) {
-        const ox = 0.16 + hash2(x, y, 13) * 0.5;
-        const oy = 0.16 + hash2(x, y, 17) * 0.45;
-        ctx.fillStyle = block.speck;
-        ctx.globalAlpha = 0.55;
-        ctx.fillRect(x + ox, y + oy, 0.16, 0.16);
-        ctx.globalAlpha = 1;
+  drawWorld(game, time) {
+    const ctx = this.ctx;
+    const world = game.world;
+    const camera = game.camera;
+    for (let cy = 0; cy < WORLD_ROWS; cy++) {
+      for (let cx = 0; cx < WORLD_COLS; cx++) {
+        if (!camera.cellVisible(cx, cy, CANVAS_W, CANVAS_H)) continue;
+        const kind = world.get(cx, cy);
+        if (kind === BLOCK.EMPTY) continue;
+        if (kind === BLOCK.LAVA) this.drawLava(cx, cy, time);
+        else this.drawBlock(cx, cy, kind);
       }
     }
   }
-}
 
-export function drawShards(ctx, game) {
-  for (const shard of game.shards) {
-    if (shard.taken) continue;
-    const bob = Math.sin(game.time * 2.4 + shard.x * 0.6) * 0.12;
-    const cx = shard.x;
-    const cy = shard.y + bob;
-    const glow = ctx.createRadialGradient(cx, cy, 0.05, cx, cy, 1.5);
-    glow.addColorStop(0, 'rgba(168, 109, 245, 0.55)');
-    glow.addColorStop(1, 'rgba(168, 109, 245, 0)');
-    ctx.fillStyle = glow;
-    ctx.fillRect(cx - 1.6, cy - 1.6, 3.2, 3.2);
+  drawBlock(cx, cy, kind) {
+    const ctx = this.ctx;
+    const x = cx * TILE;
+    const y = cy * TILE;
+    ctx.fillStyle = BLOCK_FILL[kind];
+    ctx.fillRect(x + 0.5, y + 0.5, TILE - 1, TILE - 1);
+    ctx.fillStyle = BLOCK_LIT[kind];
+    ctx.fillRect(x + 2, y + 2, TILE - 4, 3);
+    ctx.fillRect(x + 2, y + 2, 3, TILE - 4);
+    ctx.fillStyle = 'rgba(0,0,0,0.16)';
+    ctx.fillRect(x + 3, y + TILE - 6, TILE - 6, 4);
+    const hash = (Math.imul(cx, 73856093) ^ Math.imul(cy, 19349663)) >>> 0;
+    if (kind === BLOCK.STONE || kind === BLOCK.BEDROCK) {
+      ctx.fillStyle = COLORS.stoneDark;
+      ctx.globalAlpha = 0.5;
+      ctx.fillRect(x + 6 + (hash % 6), y + 8 + ((hash >> 4) % 7), 3, 3);
+      ctx.fillRect(x + 4 + ((hash >> 9) % 8), y + 12 + ((hash >> 12) % 4), 2, 2);
+      ctx.globalAlpha = 1;
+    } else if (kind === BLOCK.SAND || kind === BLOCK.DIRT) {
+      ctx.fillStyle = kind === BLOCK.SAND ? COLORS.sandLit : COLORS.dirtLit;
+      ctx.fillRect(x + 5 + (hash % 7), y + 9 + ((hash >> 5) % 6), 3, 2);
+    } else if (kind === BLOCK.PLANK) {
+      ctx.fillStyle = 'rgba(0,0,0,0.2)';
+      ctx.fillRect(x + 2, y + 8, TILE - 4, 2);
+    }
+  }
 
+  drawLava(cx, cy, time) {
+    const ctx = this.ctx;
+    const x = cx * TILE;
+    const y = cy * TILE;
+    const pulse = 0.5 + 0.5 * Math.sin(time * 3.4 + (cx + cy) * 0.8);
+    ctx.fillStyle = COLORS.lava;
+    ctx.fillRect(x + 0.5, y + 0.5, TILE - 1, TILE - 1);
+    ctx.fillStyle = COLORS.lavaHot;
+    ctx.globalAlpha = 0.25 + pulse * 0.55;
+    const size = 5 + pulse * 5;
+    ctx.fillRect(x + (TILE - size) / 2 - 3, y + (TILE - size) / 2 + 2, size, size);
+    ctx.globalAlpha = 1;
+  }
+
+  drawShards(game, time) {
+    const ctx = this.ctx;
+    for (const shard of game.world.shards) {
+      if (shard.taken) continue;
+      const bob = Math.sin(time * 2 + shard.bob) * 3;
+      ctx.save();
+      ctx.translate(shard.x, shard.y);
+      ctx.rotate(-game.camera.angle);
+      ctx.translate(0, bob);
+      ctx.globalAlpha = 0.16 + 0.06 * Math.sin(time * 2.4 + shard.bob);
+      ctx.fillStyle = COLORS.shard;
+      ctx.beginPath();
+      ctx.arc(0, 0, 21, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.save();
+      ctx.rotate(0.5 + Math.sin(time * 0.8 + shard.bob) * 0.25);
+      ctx.fillStyle = COLORS.shard;
+      ctx.beginPath();
+      ctx.moveTo(0, -12);
+      ctx.lineTo(9, 0);
+      ctx.lineTo(0, 12);
+      ctx.lineTo(-9, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = COLORS.shardCore;
+      ctx.beginPath();
+      ctx.moveTo(0, -5);
+      ctx.lineTo(4, 0);
+      ctx.lineTo(0, 5);
+      ctx.lineTo(-4, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+      ctx.restore();
+    }
+  }
+
+  drawPlayer(game, time) {
+    const ctx = this.ctx;
+    const p = game.player;
+    const bob = Math.sin(p.step * 2) * (p.grounded ? 1.2 : 0);
     ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate(game.time * 1.4);
-    ctx.fillStyle = PALETTE.shard;
-    ctx.strokeStyle = PALETTE.shardLight;
-    ctx.lineWidth = 0.08;
-    ctx.beginPath();
-    ctx.moveTo(0, -0.42);
-    ctx.lineTo(0.32, 0);
-    ctx.lineTo(0, 0.42);
-    ctx.lineTo(-0.32, 0);
-    ctx.closePath();
+    ctx.translate(p.x, p.y);
+    ctx.rotate(-game.camera.angle);
+    ctx.translate(0, bob);
+    // A dark silhouette first, so the digger reads against any block colour.
+    ctx.fillStyle = 'rgba(3, 6, 14, 0.55)';
+    roundRect(ctx, -11, -12, 22, 22, 6);
     ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = PALETTE.shardLight;
-    ctx.globalAlpha = 0.8;
-    ctx.fillRect(-0.09, -0.17, 0.1, 0.34);
+    // Feet and body.
+    ctx.fillStyle = COLORS.playerDark;
+    ctx.fillRect(-7, 5, 5, 6);
+    ctx.fillRect(2, 5, 5, 6);
+    roundRect(ctx, -9, -10, 18, 17, 4);
+    ctx.fillStyle = COLORS.player;
+    ctx.fill();
+    ctx.fillStyle = COLORS.playerLit;
+    ctx.fillRect(-9, -9, 18, 3);
+    // Visor, then the lamp over it.
+    roundRect(ctx, -6, -4, 12, 7, 2);
+    ctx.fillStyle = COLORS.visor;
+    ctx.fill();
+    ctx.fillStyle = COLORS.accent;
+    ctx.globalAlpha = 0.65 + 0.35 * Math.sin(time * 3);
+    ctx.fillRect(2, -3, 3, 3);
     ctx.globalAlpha = 1;
     ctx.restore();
   }
-}
 
-export function drawLooseSand(ctx, game) {
-  for (const grain of game.looseSand) {
-    ctx.fillStyle = BLOCKS[3].color;
-    ctx.fillRect(grain.x - 0.26, grain.y - 0.26, 0.52, 0.52);
-    ctx.fillStyle = BLOCKS[3].speck;
-    ctx.fillRect(grain.x - 0.16, grain.y - 0.16, 0.2, 0.2);
-  }
-}
-
-export function drawBursts(ctx, game) {
-  for (const burst of game.bursts) {
-    ctx.globalAlpha = Math.max(0, Math.min(1, burst.life / burst.max));
-    ctx.fillStyle = burst.color;
-    ctx.fillRect(burst.x - 0.12, burst.y - 0.12, 0.24, 0.24);
-  }
-  ctx.globalAlpha = 1;
-}
-
-export function drawTarget(ctx, game) {
-  if (!game.target || game.state !== 'play') return;
-  const { x, y } = game.target;
-  ctx.strokeStyle = game.target.valid ? PALETTE.accent : PALETTE.danger;
-  ctx.lineWidth = 0.09;
-  ctx.globalAlpha = 0.9;
-  ctx.strokeRect(x + 0.06, y + 0.06, 0.88, 0.88);
-  ctx.globalAlpha = 1;
-}
-
-// ---------------------------------------------------------------- the walker
-
-export function drawPlayer(ctx, game) {
-  const p = game.camera.worldToScreen(game.player.x, game.player.y);
-  const w = CELL * 0.88;
-  const h = CELL * 1.4;
-  const bob = Math.sin(game.player.stepPhase) * 2;
-
-  ctx.save();
-  ctx.translate(p.x, p.y + bob * 0.25);
-
-  // Feet glow, always on the gravity side of the body on screen: screen-down.
-  const glow = ctx.createRadialGradient(0, h * 0.42, 2, 0, h * 0.42, w * 0.95);
-  glow.addColorStop(0, 'rgba(255, 209, 102, 0.30)');
-  glow.addColorStop(1, 'rgba(255, 209, 102, 0)');
-  ctx.fillStyle = glow;
-  ctx.fillRect(-w, h * 0.42 - w, w * 2, w * 1.4);
-
-  // Backpack and body.
-  ctx.fillStyle = PALETTE.playerDark;
-  roundRect(ctx, -w / 2 - 3, -h / 2 + 6, w * 0.34, h * 0.52, 5);
-  ctx.fill();
-
-  ctx.fillStyle = PALETTE.player;
-  roundRect(ctx, -w / 2, -h / 2, w, h, 7);
-  ctx.fill();
-  ctx.strokeStyle = PALETTE.playerDark;
-  ctx.lineWidth = 2.5;
-  ctx.stroke();
-
-  // Helmet band and visor, on the facing side.
-  ctx.fillStyle = PALETTE.playerTrim;
-  roundRect(ctx, -w / 2 + 4, -h / 2 + 7, w - 8, h * 0.2, 4);
-  ctx.fill();
-  ctx.fillStyle = '#233247';
-  ctx.fillRect(-w / 2 + 6 + (game.player.face > 0 ? w - 20 : 2), -h / 2 + 11, 10, h * 0.09);
-
-  // Two stubby legs, swinging with the walk.
-  ctx.fillStyle = PALETTE.playerDark;
-  const swing = Math.sin(game.player.stepPhase) * 3;
-  ctx.fillRect(-w * 0.34, h / 2 - 5, w * 0.26, 7 + swing);
-  ctx.fillRect(w * 0.08, h / 2 - 5, w * 0.26, 7 - swing);
-  ctx.restore();
-}
-
-// ---------------------------------------------------------------- HUD
-
-function drawShardPips(ctx, x, y, count, total) {
-  for (let i = 0; i < total; i++) {
-    const cx = x + i * 26;
-    ctx.beginPath();
-    ctx.moveTo(cx, y - 9);
-    ctx.lineTo(cx + 8, y);
-    ctx.lineTo(cx, y + 9);
-    ctx.lineTo(cx - 8, y);
-    ctx.closePath();
-    if (i < count) {
-      ctx.fillStyle = PALETTE.shard;
-      ctx.fill();
+  drawAim(game) {
+    if (!game.hover || game.state !== 'playing') return;
+    const ctx = this.ctx;
+    const { cx, cy, reach, inside } = game.hover;
+    if (!inside) return;
+    const x = cx * TILE;
+    const y = cy * TILE;
+    const placeable = game.world.get(cx, cy) === BLOCK.EMPTY;
+    if (game.player.overlapsCell(cx, cy)) return;
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = reach ? COLORS.accent : COLORS.bad;
+    ctx.globalAlpha = reach ? 0.9 : 0.55;
+    ctx.strokeRect(x + 1.5, y + 1.5, TILE - 3, TILE - 3);
+    if (reach && placeable) {
+      ctx.globalAlpha = 0.28;
+      ctx.fillStyle = BLOCK_FILL[HOTBAR[game.slot]];
+      ctx.fillRect(x + 2, y + 2, TILE - 4, TILE - 4);
+      ctx.globalAlpha = 0.9;
+      ctx.strokeStyle = COLORS.hud;
+      ctx.strokeRect(x + 3.5, y + 3.5, TILE - 7, TILE - 7);
     }
-    ctx.strokeStyle = i < count ? PALETTE.shardLight : 'rgba(168,109,245,0.4)';
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
+    ctx.globalAlpha = 1;
   }
-}
 
-function drawCompass(ctx, cx, cy, game) {
-  const g = gravityOf(game.gravityIndex);
-  const radius = 33;
-  ctx.save();
-  ctx.translate(cx, cy);
+  drawRotationRipple(game, time) {
+    if (game.rotationFlash <= 0) return;
+    const ctx = this.ctx;
+    const p = game.player;
+    const t = 1 - game.rotationFlash;
+    ctx.globalAlpha = game.rotationFlash * 0.5;
+    ctx.strokeStyle = COLORS.accent;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 18 + t * 70, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
 
-  ctx.fillStyle = PALETTE.hudPanel;
-  ctx.beginPath();
-  ctx.arc(0, 0, radius + 9, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(95, 214, 200, 0.35)';
-  ctx.lineWidth = 2;
-  ctx.stroke();
+  drawHud(game, dt) {
+    const ctx = this.ctx;
+    const target = game.gravity.compassAngle;
+    this.compassAngle += (target - this.compassAngle) * Math.min(1, dt * 9);
 
-  // Four ticks: the four directions gravity can point in the world.
-  for (let i = 0; i < 4; i++) {
-    const a = (i * Math.PI) / 2 - Math.PI / 2;
-    ctx.strokeStyle = 'rgba(232, 241, 255, 0.22)';
+    ctx.save();
+    // Top bar.
+    ctx.fillStyle = 'rgba(6, 10, 24, 0.72)';
+    roundRect(ctx, 24, 20, CANVAS_W - 48, 92, 16);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(124, 224, 211, 0.18)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Shards, left.
+    ctx.fillStyle = COLORS.hudDim;
+    ctx.font = '600 13px "Trebuchet MS", Verdana, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText('GRAV-SHARDS', 52, 50);
+    const total = game.totalShards;
+    for (let i = 0; i < total; i++) {
+      const px = 56 + i * 26;
+      const py = 78;
+      ctx.beginPath();
+      ctx.moveTo(px, py - 9);
+      ctx.lineTo(px + 7, py);
+      ctx.lineTo(px, py + 9);
+      ctx.lineTo(px - 7, py);
+      ctx.closePath();
+      if (i < game.collected) {
+        ctx.fillStyle = COLORS.shard;
+        ctx.fill();
+      } else {
+        ctx.strokeStyle = 'rgba(185, 140, 255, 0.4)';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+    }
+    ctx.fillStyle = COLORS.hud;
+    ctx.font = '700 22px "Trebuchet MS", Verdana, sans-serif';
+    ctx.fillText(`${game.collected} / ${total}`, 56 + total * 26 + 8, 86);
+    ctx.fillStyle = COLORS.hudDim;
+    ctx.font = '600 12px "Trebuchet MS", Verdana, sans-serif';
+    ctx.fillText(`SCORE ${game.score}`, 52, 104);
+
+    // Clock, centre.
+    ctx.textAlign = 'center';
+    ctx.fillStyle = COLORS.hudDim;
+    ctx.font = '600 13px "Trebuchet MS", Verdana, sans-serif';
+    ctx.fillText('TIME', CANVAS_W / 2, 50);
+    ctx.fillStyle = game.timeLeft < 45 && game.state === 'playing' ? COLORS.bad : COLORS.hud;
+    ctx.font = '700 40px "Trebuchet MS", Verdana, sans-serif';
+    ctx.fillText(fmtTime(game.timeLeft), CANVAS_W / 2, 90);
+
+    // Gravity compass, right.
+    const compassX = CANVAS_W - 292;
+    const compassY = 66;
+    ctx.strokeStyle = 'rgba(236, 233, 255, 0.28)';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(Math.cos(a) * (radius - 5), Math.sin(a) * (radius - 5));
-    ctx.lineTo(Math.cos(a) * radius, Math.sin(a) * radius);
+    ctx.arc(compassX, compassY, 30, 0, Math.PI * 2);
     ctx.stroke();
-  }
-
-  // The needle points at world gravity: it swings a quarter turn on every placement.
-  const angle = Math.atan2(g.y, g.x) + Math.PI / 2;
-  ctx.save();
-  ctx.rotate(angle);
-  ctx.fillStyle = PALETTE.accent;
-  ctx.beginPath();
-  ctx.moveTo(0, -radius + 4);
-  ctx.lineTo(8, 6);
-  ctx.lineTo(0, 1);
-  ctx.lineTo(-8, 6);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-
-  ctx.fillStyle = PALETTE.hud;
-  ctx.beginPath();
-  ctx.arc(0, 0, 3, 0, Math.PI * 2);
-  ctx.fill();
-
-  // A pale dot for the world's "up", so the dial reads as orientation, not decoration.
-  ctx.fillStyle = 'rgba(255,209,102,0.85)';
-  ctx.beginPath();
-  ctx.arc(-g.x * (radius - 12), -g.y * (radius - 12), 3, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-
-  ctx.fillStyle = PALETTE.hud;
-  ctx.font = font(700, 12);
-  ctx.textAlign = 'center';
-  ctx.fillText('GRAVITY', cx, cy + radius + 30);
-  ctx.fillStyle = PALETTE.accent;
-  ctx.font = font(700, 14);
-  ctx.fillText(g.name.toUpperCase(), cx, cy + radius + 47);
-  ctx.textAlign = 'left';
-}
-
-function drawHotbar(ctx, game) {
-  const slots = HOTBAR.length;
-  const size = 54;
-  const gap = 10;
-  const totalW = slots * size + (slots - 1) * gap;
-  const x0 = VIEW.w / 2 - totalW / 2;
-  const y = VIEW.h - 84;
-
-  for (let i = 0; i < slots; i++) {
-    const x = x0 + i * (size + gap);
-    const id = HOTBAR[i];
-    ctx.fillStyle = i === game.hotbar ? 'rgba(95, 214, 200, 0.18)' : PALETTE.hudPanel;
-    roundRect(ctx, x, y, size, size, 9);
-    ctx.fill();
-    ctx.strokeStyle = i === game.hotbar ? PALETTE.accent : 'rgba(232,241,255,0.2)';
-    ctx.lineWidth = i === game.hotbar ? 2.5 : 1.5;
-    ctx.stroke();
-
-    ctx.fillStyle = BLOCKS[id].color;
-    roundRect(ctx, x + 12, y + 12, size - 24, size - 24, 4);
-    ctx.fill();
-    ctx.fillStyle = BLOCKS[id].edge;
-    ctx.fillRect(x + 12, y + size - 18, size - 24, 6);
-
-    ctx.fillStyle = PALETTE.hudDim;
-    ctx.font = font(700, 12);
-    ctx.fillText(String(i + 1), x + 6, y + 14);
-    ctx.fillStyle = PALETTE.hud;
-    ctx.font = font(600, 10);
-    ctx.textAlign = 'center';
-    ctx.fillText(BLOCKS[id].name.toUpperCase(), x + size / 2, y + size + 15);
-    ctx.textAlign = 'left';
-  }
-}
-
-export function drawHud(ctx, game) {
-  // Wordmark.
-  ctx.fillStyle = PALETTE.hud;
-  ctx.font = font(800, 22);
-  ctx.fillText('TUMBLEQUARRY', 34, 48);
-  ctx.fillStyle = PALETTE.hudDim;
-  ctx.font = font(600, 12);
-  ctx.fillText('EVERY BLOCK TURNS GRAVITY', 34, 66);
-
-  // Shard tally.
-  drawShardPips(ctx, 46, 100, game.shardCount(), game.shards.length);
-  ctx.fillStyle = PALETTE.hud;
-  ctx.font = font(700, 18);
-  ctx.fillText(`${game.shardCount()}/${game.shards.length}`, 200, 106);
-
-  // Clock, middle top, with a colour shift when it gets tight.
-  const left = game.timeLeft();
-  ctx.textAlign = 'center';
-  ctx.fillStyle = left < 45 ? PALETTE.danger : PALETTE.hud;
-  ctx.font = font(800, 30);
-  ctx.fillText(clockText(left), VIEW.w / 2, 52);
-  ctx.fillStyle = PALETTE.hudDim;
-  ctx.font = font(600, 11);
-  ctx.fillText('TIME', VIEW.w / 2, 68);
-  ctx.textAlign = 'left';
-
-  drawCompass(ctx, VIEW.w - 92, 76, game);
-  drawHotbar(ctx, game);
-
-  // Score, bottom left.
-  ctx.fillStyle = PALETTE.hudDim;
-  ctx.font = font(600, 12);
-  ctx.fillText('SCORE', 34, VIEW.h - 74);
-  ctx.fillStyle = PALETTE.hud;
-  ctx.font = font(800, 26);
-  ctx.fillText(String(game.score()), 34, VIEW.h - 46);
-
-  ctx.fillStyle = PALETTE.hudDim;
-  ctx.font = font(600, 12);
-  ctx.textAlign = 'right';
-  ctx.fillText('LMB DIG  ·  RMB PLACE + TURN', VIEW.w - 34, VIEW.h - 46);
-  ctx.textAlign = 'left';
-}
-
-export function drawVignette(ctx) {
-  const v = ctx.createRadialGradient(VIEW.w / 2, VIEW.h / 2, VIEW.h * 0.45, VIEW.w / 2, VIEW.h / 2, VIEW.h * 0.95);
-  v.addColorStop(0, 'rgba(0,0,0,0)');
-  v.addColorStop(1, 'rgba(3,6,14,0.72)');
-  ctx.fillStyle = v;
-  ctx.fillRect(0, 0, VIEW.w, VIEW.h);
-}
-
-// ---------------------------------------------------------------- overlays
-
-function panel(ctx, x, y, w, h) {
-  ctx.fillStyle = 'rgba(8, 13, 25, 0.92)';
-  roundRect(ctx, x, y, w, h, 18);
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(95, 214, 200, 0.3)';
-  ctx.lineWidth = 2;
-  ctx.stroke();
-}
-
-function turningDiagram(ctx, cx, cy, active) {
-  const labels = ['DOWN', 'LEFT', 'UP', 'RIGHT'];
-  for (let i = 0; i < 4; i++) {
-    const x = cx + (i - 1.5) * 106;
-    const on = i === active;
-    ctx.fillStyle = on ? 'rgba(95,214,200,0.2)' : 'rgba(255,255,255,0.04)';
-    roundRect(ctx, x - 49, cy - 24, 98, 48, 11);
-    ctx.fill();
-    ctx.strokeStyle = on ? PALETTE.accent : 'rgba(232,241,255,0.16)';
-    ctx.lineWidth = on ? 2.5 : 1.5;
-    ctx.stroke();
-
-    const g = gravityOf(i);
-    ctx.save();
-    ctx.translate(x - 28, cy);
-    ctx.rotate(Math.atan2(g.y, g.x) - Math.PI / 2);
-    ctx.fillStyle = on ? PALETTE.accent : PALETTE.hudDim;
+    ctx.fillStyle = 'rgba(124, 224, 211, 0.2)';
     ctx.beginPath();
-    ctx.moveTo(0, 9);
-    ctx.lineTo(6, -6);
-    ctx.lineTo(0, -2);
-    ctx.lineTo(-6, -6);
+    ctx.arc(compassX, compassY, 30, 0, Math.PI * 2);
+    ctx.fill();
+    for (let i = 0; i < 4; i++) {
+      const a = (i * Math.PI) / 2;
+      ctx.strokeStyle = 'rgba(236, 233, 255, 0.22)';
+      ctx.beginPath();
+      ctx.moveTo(compassX + Math.cos(a) * 24, compassY + Math.sin(a) * 24);
+      ctx.lineTo(compassX + Math.cos(a) * 29, compassY + Math.sin(a) * 29);
+      ctx.stroke();
+    }
+    ctx.save();
+    ctx.translate(compassX, compassY);
+    ctx.rotate(this.compassAngle);
+    ctx.fillStyle = game.rotationFlash > 0 ? COLORS.accent : COLORS.shardCore;
+    ctx.beginPath();
+    ctx.moveTo(0, 22);
+    ctx.lineTo(-8, 2);
+    ctx.lineTo(0, 7);
+    ctx.lineTo(8, 2);
     ctx.closePath();
     ctx.fill();
     ctx.restore();
-
-    ctx.fillStyle = on ? PALETTE.hud : PALETTE.hudDim;
-    ctx.font = font(700, 11);
-    ctx.textAlign = 'center';
-    ctx.fillText(labels[i], x + 12, cy + 4);
     ctx.textAlign = 'left';
-    if (i < 3) {
-      ctx.fillStyle = 'rgba(232,241,255,0.35)';
-      ctx.font = font(700, 16);
-      ctx.fillText('\u203A', x + 55, cy + 6);
+    ctx.fillStyle = COLORS.hudDim;
+    ctx.font = '600 13px "Trebuchet MS", Verdana, sans-serif';
+    ctx.fillText('GRAVITY', compassX + 48, 56);
+    ctx.fillStyle = COLORS.accent;
+    ctx.font = '700 24px "Trebuchet MS", Verdana, sans-serif';
+    ctx.fillText(game.gravity.dir.label, compassX + 48, 81);
+    ctx.fillStyle = COLORS.hudDim;
+    ctx.font = '600 12px "Trebuchet MS", Verdana, sans-serif';
+    ctx.fillText('PLACING TURNS IT ↻', compassX + 48, 100);
+
+    // Hotbar.
+    const slotW = 72;
+    const gap = 12;
+    const totalW = HOTBAR.length * slotW + (HOTBAR.length - 1) * gap;
+    const startX = (CANVAS_W - totalW) / 2;
+    const startY = CANVAS_H - 148;
+    for (let i = 0; i < HOTBAR.length; i++) {
+      const x = startX + i * (slotW + gap);
+      const chosen = i === game.slot;
+      ctx.fillStyle = chosen ? 'rgba(15, 26, 48, 0.95)' : 'rgba(6, 10, 24, 0.78)';
+      roundRect(ctx, x, startY, slotW, slotW, 10);
+      ctx.fill();
+      ctx.strokeStyle = chosen ? COLORS.accent : 'rgba(236, 233, 255, 0.2)';
+      ctx.lineWidth = chosen ? 3 : 2;
+      ctx.stroke();
+      const kind = HOTBAR[i];
+      ctx.fillStyle = BLOCK_FILL[kind];
+      ctx.fillRect(x + 16, startY + 18, slotW - 32, slotW - 34);
+      ctx.fillStyle = BLOCK_LIT[kind];
+      ctx.fillRect(x + 18, startY + 20, slotW - 36, 4);
+      ctx.fillStyle = chosen ? COLORS.accent : COLORS.hudDim;
+      ctx.font = '700 12px "Trebuchet MS", Verdana, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(String(i + 1), x + 7, startY + 15);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = chosen ? COLORS.hud : COLORS.hudDim;
+      ctx.font = '600 11px "Trebuchet MS", Verdana, sans-serif';
+      ctx.fillText(HOTBAR_LABELS[i].toUpperCase(), x + slotW / 2, startY + slotW + 16);
     }
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(143, 139, 181, 0.9)';
+    ctx.font = '600 13px "Trebuchet MS", Verdana, sans-serif';
+    ctx.fillText('A / D WALK · W JUMP · LEFT CLICK DIG · RIGHT CLICK PLACE · 1-3 BLOCK · R RESTART · ESC PAUSE', CANVAS_W / 2, CANVAS_H - 12);
+    ctx.restore();
+  }
+
+  drawTitle(game, time) {
+    const ctx = this.ctx;
+    const shade = ctx.createLinearGradient(0, 0, 0, CANVAS_H);
+    shade.addColorStop(0, 'rgba(5, 8, 18, 0.84)');
+    shade.addColorStop(0.55, 'rgba(5, 8, 18, 0.66)');
+    shade.addColorStop(1, 'rgba(5, 8, 18, 0.88)');
+    ctx.fillStyle = shade;
+    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = COLORS.accent;
+    ctx.font = '700 16px "Trebuchet MS", Verdana, sans-serif';
+    ctx.letterSpacing = '8px';
+    ctx.fillText('A VOXEL SANDBOX WITH ONE RULE BENT', CANVAS_W / 2, 168);
+    ctx.letterSpacing = '0px';
+
+    ctx.font = '900 104px "Arial Black", Impact, sans-serif';
+    const wordA = ctx.measureText('TUMBLE').width;
+    const wordB = ctx.measureText('QUARRY').width;
+    const titleLeft = CANVAS_W / 2 - (wordA + wordB) / 2;
+    ctx.textAlign = 'left';
+    ctx.fillStyle = COLORS.hud;
+    ctx.fillText('TUMBLE', titleLeft, 286);
+    ctx.fillStyle = COLORS.shard;
+    ctx.fillText('QUARRY', titleLeft + wordA, 286);
+    ctx.textAlign = 'center';
+
+    ctx.fillStyle = COLORS.accent;
+    ctx.font = '700 32px "Trebuchet MS", Verdana, sans-serif';
+    ctx.fillText('place a block, gravity turns', CANVAS_W / 2, 344);
+
+    ctx.fillStyle = COLORS.hud;
+    ctx.font = '400 20px "Trebuchet MS", Verdana, sans-serif';
+    ctx.fillText('Six grav-shards hide in one floating island. Every block you place steps', CANVAS_W / 2, 402);
+    ctx.fillText('gravity 90° clockwise — the island, the sand and you all fall the new way.', CANVAS_W / 2, 430);
+
+    const controls = [
+      'A / D  walk   ·   W / SPACE  jump   ·   MOUSE  aim',
+      'LEFT CLICK  dig   ·   RIGHT CLICK  place (turns gravity)   ·   1-3  block',
+      'R  restart   ·   ESC  pause',
+    ];
+    ctx.fillStyle = COLORS.hudDim;
+    ctx.font = '600 17px "Trebuchet MS", Verdana, sans-serif';
+    controls.forEach((line, i) => ctx.fillText(line, CANVAS_W / 2, 506 + i * 30));
+
+    const glow = 0.6 + 0.4 * Math.sin(time * 3);
+    ctx.fillStyle = `rgba(124, 224, 211, ${glow})`;
+    ctx.font = '700 22px "Trebuchet MS", Verdana, sans-serif';
+    ctx.fillText('CLICK OR PRESS ENTER TO DIG IN', CANVAS_W / 2, 648);
+
+    ctx.fillStyle = 'rgba(143, 139, 181, 0.7)';
+    ctx.font = '600 13px "Trebuchet MS", Verdana, sans-serif';
+    ctx.fillText('5:00 on the clock · lava, the void and time are all out to get you', CANVAS_W / 2, 700);
+  }
+
+  panel(shade) {
+    const ctx = this.ctx;
+    ctx.fillStyle = `rgba(5, 8, 18, ${shade})`;
+    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+    ctx.fillStyle = 'rgba(10, 17, 36, 0.96)';
+    roundRect(ctx, CANVAS_W / 2 - 330, 190, 660, 420, 24);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(124, 224, 211, 0.35)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+
+  drawPause() {
+    const ctx = this.ctx;
+    this.panel(0.62);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = COLORS.hud;
+    ctx.font = '900 72px "Arial Black", Impact, sans-serif';
+    ctx.fillText('PAUSED', CANVAS_W / 2, 320);
+    ctx.fillStyle = COLORS.hudDim;
+    ctx.font = '600 19px "Trebuchet MS", Verdana, sans-serif';
+    ctx.fillText('ESC to keep digging · R to start over', CANVAS_W / 2, 386);
+  }
+
+  drawWin(game) {
+    const ctx = this.ctx;
+    this.panel(0.72);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = COLORS.accent;
+    ctx.font = '700 15px "Trebuchet MS", Verdana, sans-serif';
+    ctx.letterSpacing = '7px';
+    ctx.fillText('ALL SIX SHARDS', CANVAS_W / 2, 252);
+    ctx.letterSpacing = '0px';
+    ctx.fillStyle = COLORS.hud;
+    ctx.font = '900 58px "Arial Black", Impact, sans-serif';
+    ctx.fillText('QUARRY CLEARED', CANVAS_W / 2, 336);
+    for (let i = 0; i < 6; i++) {
+      const px = CANVAS_W / 2 - 75 + i * 30;
+      const py = 382;
+      ctx.beginPath();
+      ctx.moveTo(px, py - 11);
+      ctx.lineTo(px + 8, py);
+      ctx.lineTo(px, py + 11);
+      ctx.lineTo(px - 8, py);
+      ctx.closePath();
+      ctx.fillStyle = COLORS.shard;
+      ctx.fill();
+    }
+    ctx.fillStyle = COLORS.hud;
+    ctx.font = '700 46px "Trebuchet MS", Verdana, sans-serif';
+    ctx.fillText(`${game.finalScore} POINTS`, CANVAS_W / 2, 470);
+    ctx.fillStyle = COLORS.hudDim;
+    ctx.font = '600 19px "Trebuchet MS", Verdana, sans-serif';
+    ctx.fillText(`${game.collected} shards × 100  +  ${game.placed} blocks placed  +  ${Math.floor(game.timeLeft)} s left`, CANVAS_W / 2, 512);
+    ctx.fillStyle = COLORS.accent;
+    ctx.font = '700 22px "Trebuchet MS", Verdana, sans-serif';
+    ctx.fillText('R — RUN IT AGAIN', CANVAS_W / 2, 572);
+  }
+
+  drawLose(game) {
+    const ctx = this.ctx;
+    this.panel(0.74);
+    const titles = {
+      lava: ['BURIED IN LAVA', 'You touched the molten rock. It never moves, but gravity does.'],
+      void: ['LOST TO THE VOID', 'The island has edges on every side, and gravity found one.'],
+      time: ['OUT OF TIME', 'Five minutes of turning the world, and the clock won.'],
+    };
+    const [title, line] = titles[game.loseReason] || titles.void;
+    ctx.textAlign = 'center';
+    ctx.fillStyle = COLORS.bad;
+    ctx.font = '700 15px "Trebuchet MS", Verdana, sans-serif';
+    ctx.letterSpacing = '7px';
+    ctx.fillText('RUN OVER', CANVAS_W / 2, 252);
+    ctx.letterSpacing = '0px';
+    ctx.fillStyle = COLORS.hud;
+    ctx.font = '900 54px "Arial Black", Impact, sans-serif';
+    ctx.fillText(title, CANVAS_W / 2, 328);
+    ctx.fillStyle = COLORS.hudDim;
+    ctx.font = '600 20px "Trebuchet MS", Verdana, sans-serif';
+    ctx.fillText(line, CANVAS_W / 2, 380);
+    ctx.fillStyle = COLORS.hud;
+    ctx.font = '700 30px "Trebuchet MS", Verdana, sans-serif';
+    ctx.fillText(`${game.collected} / ${game.totalShards} SHARDS   ·   ${game.finalScore} POINTS`, CANVAS_W / 2, 468);
+    ctx.fillStyle = COLORS.accent;
+    ctx.font = '700 22px "Trebuchet MS", Verdana, sans-serif';
+    ctx.fillText('R — TRY AGAIN', CANVAS_W / 2, 556);
   }
 }
-
-export function drawTitle(ctx, game) {
-  ctx.fillStyle = 'rgba(5, 9, 19, 0.62)';
-  ctx.fillRect(0, 0, VIEW.w, VIEW.h);
-
-  const cx = VIEW.w / 2;
-  ctx.textAlign = 'center';
-
-  ctx.fillStyle = PALETTE.shard;
-  ctx.font = font(700, 14);
-  ctx.fillText('A FLOATING QUARRY WITH A BAD HABIT', cx, 176);
-
-  ctx.fillStyle = PALETTE.hud;
-  ctx.font = font(900, 96);
-  ctx.fillText('TUMBLEQUARRY', cx, 268);
-
-  ctx.strokeStyle = 'rgba(95,214,200,0.45)';
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.moveTo(cx - 320, 292);
-  ctx.lineTo(cx - 40, 292);
-  ctx.moveTo(cx + 40, 292);
-  ctx.lineTo(cx + 320, 292);
-  ctx.stroke();
-
-  ctx.fillStyle = PALETTE.player;
-  ctx.font = font(700, 26);
-  ctx.fillText('every block you place turns gravity', cx, 336);
-  ctx.fillStyle = PALETTE.hudDim;
-  ctx.font = font(600, 16);
-  ctx.fillText('90° CLOCKWISE — DOWN, LEFT, UP, RIGHT', cx, 364);
-
-  turningDiagram(ctx, cx, 424, game.state === 'title' ? game.previewGravity : game.gravityIndex);
-
-  ctx.fillStyle = PALETTE.hud;
-  ctx.font = font(700, 16);
-  ctx.fillText('COLLECT 6 GRAV-SHARDS IN 5:00 — TWO ARE ONLY REACHED UPSIDE DOWN', cx, 492);
-
-  ctx.fillStyle = PALETTE.hudDim;
-  ctx.font = font(600, 15);
-  ctx.fillText('A / D  walk      W / SPACE  jump      LEFT CLICK  dig      RIGHT CLICK  place + turn', cx, 536);
-  ctx.fillText('1-3  dirt · stone · plank        R  restart        ESC  pause', cx, 560);
-
-  const pulse = 0.6 + 0.4 * Math.sin(game.time * 3);
-  ctx.globalAlpha = pulse;
-  ctx.fillStyle = PALETTE.accent;
-  ctx.font = font(800, 22);
-  ctx.fillText('CLICK OR PRESS ENTER TO DIG IN', cx, 632);
-  ctx.globalAlpha = 1;
-  ctx.textAlign = 'left';
-}
-
-export function drawEnd(ctx, game) {
-  ctx.fillStyle = 'rgba(4, 8, 17, 0.78)';
-  ctx.fillRect(0, 0, VIEW.w, VIEW.h);
-
-  const won = game.state === 'win';
-  const cx = VIEW.w / 2;
-  const y0 = 118;
-  panel(ctx, cx - 330, y0, 660, 470);
-
-  ctx.textAlign = 'center';
-  ctx.fillStyle = won ? PALETTE.shard : PALETTE.danger;
-  ctx.font = font(800, 16);
-  ctx.fillText(won ? 'THE QUARRY IS YOURS' : 'RUN OVER', cx, y0 + 52);
-
-  ctx.fillStyle = PALETTE.hud;
-  ctx.font = font(900, 62);
-  ctx.fillText(won ? 'ALL SIX SHARDS' : game.loseReason, cx, y0 + 122);
-
-  ctx.fillStyle = PALETTE.hudDim;
-  ctx.font = font(600, 16);
-  ctx.fillText(won ? 'You built through all four gravities. Gravity behaves now.' : game.loseHint, cx, y0 + 158);
-
-  const rows = [
-    ['SHARDS', `${game.shardCount()} / ${game.shards.length}`, PALETTE.shard],
-    ['BLOCKS PLACED', String(game.blocksPlaced), PALETTE.accent],
-    ['TIME LEFT', clockText(game.timeLeft()), PALETTE.player],
-    ['SCORE', String(game.score()), PALETTE.hud],
-  ];
-  rows.forEach((row, i) => {
-    const y = y0 + 212 + i * 44;
-    ctx.textAlign = 'left';
-    ctx.fillStyle = PALETTE.hudDim;
-    ctx.font = font(600, 15);
-    ctx.fillText(row[0], cx - 250, y);
-    ctx.textAlign = 'right';
-    ctx.fillStyle = row[2];
-    ctx.font = font(800, 24);
-    ctx.fillText(row[1], cx + 250, y);
-  });
-
-  ctx.textAlign = 'center';
-  ctx.fillStyle = PALETTE.hud;
-  ctx.font = font(700, 18);
-  ctx.fillText(won ? 'SHARDS ×100 + BLOCKS + TIME ×2' : 'LAVA, THE VOID AND THE CLOCK ALL END A RUN', cx, y0 + 414);
-
-  ctx.fillStyle = PALETTE.accent;
-  ctx.font = font(800, 20);
-  ctx.fillText('PRESS R TO RUN IT AGAIN', cx, y0 + 452);
-  ctx.textAlign = 'left';
-}
-
-export function drawPause(ctx) {
-  ctx.fillStyle = 'rgba(4, 8, 17, 0.7)';
-  ctx.fillRect(0, 0, VIEW.w, VIEW.h);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = PALETTE.hud;
-  ctx.font = font(900, 64);
-  ctx.fillText('PAUSED', VIEW.w / 2, VIEW.h / 2 - 10);
-  ctx.fillStyle = PALETTE.hudDim;
-  ctx.font = font(600, 18);
-  ctx.fillText('ESC to resume · R to restart', VIEW.w / 2, VIEW.h / 2 + 34);
-  ctx.textAlign = 'left';
-}
-
-export { SHARD_SCORE, TUNING };

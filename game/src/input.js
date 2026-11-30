@@ -1,93 +1,75 @@
-// Keys and mouse. Aim is converted from CSS pixels to the fixed 1280x720 view, so the canvas can be
-// any size on screen; actions are edge-triggered and the game drains them once per step.
-
-import { VIEW } from './config.js';
+// Keyboard and mouse, gathered once per frame: a movement axis, an edge-triggered jump, aim in
+// canvas pixels, queued clicks, hotbar picks, and the restart/pause requests.
+import { CANVAS_W, CANVAS_H } from './config.js';
 
 export class Input {
   constructor(canvas) {
     this.canvas = canvas;
-    this.keys = new Set();
-    this.mouse = { x: VIEW.w / 2, y: VIEW.h / 2, left: false, right: false };
-    this.pressed = new Set();
-    this.digHeld = false;
-    this.placeHeld = false;
-    this.pointerSeen = false;
-    this.bind();
+    this.held = new Set();
+    this.axis = 0;
+    this.jump = false;
+    this.clicks = [];
+    this.mouse = { x: CANVAS_W / 2, y: CANVAS_H / 2, inside: false };
+    this.wantSlot = 0;
+    this.wantRestart = false;
+    this.wantPause = false;
+    this.anyKey = false;
+    this.attach();
   }
 
-  bind() {
+  point(event) {
+    const rect = this.canvas.getBoundingClientRect();
+    const sx = rect.width > 0 ? CANVAS_W / rect.width : 1;
+    const sy = rect.height > 0 ? CANVAS_H / rect.height : 1;
+    this.mouse.x = (event.clientX - rect.left) * sx;
+    this.mouse.y = (event.clientY - rect.top) * sy;
+    this.mouse.inside = this.mouse.x >= 0 && this.mouse.y >= 0 && this.mouse.x <= CANVAS_W && this.mouse.y <= CANVAS_H;
+  }
+
+  attach() {
     window.addEventListener('keydown', (event) => {
-      const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
-      if (!this.keys.has(key)) this.pressed.add(key);
-      this.keys.add(key);
-      if ([' ', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)) event.preventDefault();
+      const key = event.key.toLowerCase();
+      if ([' ', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(key)) event.preventDefault();
+      if (!this.held.has(key)) {
+        if (key === 'w' || key === ' ' || key === 'arrowup') this.jump = true;
+        if (key === 'r') this.wantRestart = true;
+        if (key === 'escape' || key === 'p') this.wantPause = true;
+        if (key === '1' || key === '2' || key === '3') this.wantSlot = Number(key);
+      }
+      this.held.add(key);
+      this.anyKey = true;
     });
     window.addEventListener('keyup', (event) => {
-      const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
-      this.keys.delete(key);
+      this.held.delete(event.key.toLowerCase());
     });
-    window.addEventListener('blur', () => {
-      this.keys.clear();
-      this.mouse.left = false;
-      this.mouse.right = false;
-    });
-
-    const aim = (event) => {
-      const rect = this.canvas.getBoundingClientRect();
-      this.mouse.x = ((event.clientX - rect.left) / rect.width) * VIEW.w;
-      this.mouse.y = ((event.clientY - rect.top) / rect.height) * VIEW.h;
-      this.pointerSeen = true;
-    };
-    this.canvas.addEventListener('mousemove', aim);
+    window.addEventListener('blur', () => this.held.clear());
+    this.canvas.addEventListener('mousemove', (event) => this.point(event));
     this.canvas.addEventListener('mousedown', (event) => {
-      aim(event);
-      if (event.button === 0) {
-        this.mouse.left = true;
-        this.digHeld = true;
-      }
-      if (event.button === 2) {
-        this.mouse.right = true;
-        this.placeHeld = true;
-      }
-    });
-    window.addEventListener('mouseup', (event) => {
-      if (event.button === 0) this.mouse.left = false;
-      if (event.button === 2) this.mouse.right = false;
+      event.preventDefault();
+      this.point(event);
+      this.clicks.push({ button: event.button, x: this.mouse.x, y: this.mouse.y });
+      this.anyKey = true;
     });
     this.canvas.addEventListener('contextmenu', (event) => event.preventDefault());
   }
 
-  /** -1, 0 or 1: screen-left and screen-right, from A/D or the arrows. */
-  get moveX() {
-    let v = 0;
-    if (this.keys.has('a') || this.keys.has('ArrowLeft')) v -= 1;
-    if (this.keys.has('d') || this.keys.has('ArrowRight')) v += 1;
-    return v;
+  sample() {
+    const left = this.held.has('a') || this.held.has('arrowleft');
+    const right = this.held.has('d') || this.held.has('arrowright');
+    this.axis = (right ? 1 : 0) - (left ? 1 : 0);
   }
 
-  /** Whether a key was pressed since the last drain. */
-  took(key) {
-    if (this.pressed.has(key)) {
-      this.pressed.delete(key);
-      return true;
-    }
-    return false;
+  takeClicks() {
+    const out = this.clicks;
+    this.clicks = [];
+    return out;
   }
 
-  jumpPressed() {
-    return this.took('w') || this.took('ArrowUp') || this.took(' ');
-  }
-
-  /** The mouse actions of this step, then forget them so a press is one action. */
-  drainClicks() {
-    const dig = this.digHeld;
-    const place = this.placeHeld;
-    this.digHeld = false;
-    this.placeHeld = false;
-    return { dig, place };
-  }
-
-  endStep() {
-    this.pressed.clear();
+  // Called by the game once it has read the one-frame flags, so a press is never lost or repeated.
+  clearEdges() {
+    this.jump = false;
+    this.wantRestart = false;
+    this.wantPause = false;
+    this.wantSlot = 0;
   }
 }

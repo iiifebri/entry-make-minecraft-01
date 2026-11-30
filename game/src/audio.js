@@ -1,79 +1,64 @@
-// All the sound the game makes: short synthesised beeps through WebAudio, no files. The context is
-// created on the first real gesture, as browsers require.
-
-export class Sound {
+// All of Tumblequarry's sound is synthesised with WebAudio: no files, no network, and nothing is
+// created until the first key or click, so a page load never makes noise.
+export class Sfx {
   constructor() {
     this.ctx = null;
-    this.master = null;
-    this.muted = false;
   }
 
   ensure() {
-    if (this.ctx !== null) {
-      if (this.ctx.state === 'suspended') this.ctx.resume();
-      return true;
+    if (!this.ctx) {
+      const Ctor = window.AudioContext || window.webkitAudioContext;
+      if (!Ctor) return null;
+      this.ctx = new Ctor();
     }
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return false;
-    this.ctx = new Ctx();
-    this.master = this.ctx.createGain();
-    this.master.gain.value = 0.22;
-    this.master.connect(this.ctx.destination);
-    return true;
+    if (this.ctx.state === 'suspended') this.ctx.resume();
+    return this.ctx;
   }
 
-  tone({ from = 440, to = from, dur = 0.12, type = 'square', gain = 0.5, delay = 0 }) {
-    if (this.muted || !this.ensure()) return;
-    const start = this.ctx.currentTime + delay;
-    const osc = this.ctx.createOscillator();
-    const env = this.ctx.createGain();
+  tone(freq, dur, type = 'square', volume = 0.05, slide = 0, delay = 0) {
+    const ctx = this.ensure();
+    if (!ctx) return;
+    const start = ctx.currentTime + delay;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
     osc.type = type;
-    osc.frequency.setValueAtTime(from, start);
-    if (to !== from) osc.frequency.exponentialRampToValueAtTime(Math.max(30, to), start + dur);
-    env.gain.setValueAtTime(0.0001, start);
-    env.gain.exponentialRampToValueAtTime(gain, start + 0.008);
-    env.gain.exponentialRampToValueAtTime(0.0001, start + dur);
-    osc.connect(env);
-    env.connect(this.master);
+    osc.frequency.setValueAtTime(freq, start);
+    if (slide !== 0) osc.frequency.exponentialRampToValueAtTime(Math.max(30, freq + slide), start + dur);
+    gain.gain.setValueAtTime(volume, start);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
     osc.start(start);
-    osc.stop(start + dur + 0.02);
+    osc.stop(start + dur + 0.03);
   }
 
   dig() {
-    this.tone({ from: 210, to: 120, dur: 0.09, type: 'triangle', gain: 0.35 });
+    this.tone(170, 0.07, 'square', 0.05, -90);
   }
 
   place() {
-    this.tone({ from: 300, to: 190, dur: 0.1, type: 'square', gain: 0.28 });
+    this.tone(300, 0.08, 'triangle', 0.06, 80);
   }
 
-  turn() {
-    this.tone({ from: 240, to: 420, dur: 0.16, type: 'sawtooth', gain: 0.2 });
-    this.tone({ from: 480, to: 620, dur: 0.18, type: 'triangle', gain: 0.14, delay: 0.05 });
+  rotate() {
+    this.tone(480, 0.1, 'sine', 0.05, -150);
+    this.tone(720, 0.1, 'sine', 0.03, 120, 0.06);
   }
 
-  jump() {
-    this.tone({ from: 380, to: 540, dur: 0.08, type: 'triangle', gain: 0.16 });
+  denied() {
+    this.tone(110, 0.09, 'sawtooth', 0.035, -30);
   }
 
   shard() {
-    this.tone({ from: 660, dur: 0.1, type: 'triangle', gain: 0.3 });
-    this.tone({ from: 990, dur: 0.12, type: 'triangle', gain: 0.24, delay: 0.08 });
-    this.tone({ from: 1320, dur: 0.16, type: 'sine', gain: 0.2, delay: 0.16 });
+    this.tone(660, 0.1, 'triangle', 0.06, 220);
+    this.tone(990, 0.14, 'sine', 0.045, 120, 0.07);
   }
 
   win() {
-    [523, 659, 784, 1046].forEach((f, i) => {
-      this.tone({ from: f, dur: 0.22, type: 'triangle', gain: 0.26, delay: i * 0.12 });
-    });
+    [523, 659, 784, 1046].forEach((freq, i) => this.tone(freq, 0.18, 'triangle', 0.055, 0, i * 0.11));
   }
 
   lose() {
-    this.tone({ from: 320, to: 90, dur: 0.5, type: 'sawtooth', gain: 0.3 });
-    this.tone({ from: 160, to: 60, dur: 0.6, type: 'square', gain: 0.18, delay: 0.1 });
-  }
-
-  sizzle() {
-    this.tone({ from: 700, to: 200, dur: 0.3, type: 'sawtooth', gain: 0.18 });
+    [320, 240, 170].forEach((freq, i) => this.tone(freq, 0.24, 'sawtooth', 0.04, -20, i * 0.13));
   }
 }

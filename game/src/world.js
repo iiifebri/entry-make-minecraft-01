@@ -1,240 +1,212 @@
-// The quarry: one seeded floating island with sky all around it. Everything the run needs to be a
-// place -- surface, dirt, stone, sand dunes, lava pools, bedrock, a hollow chamber, an overhang with
-// a walkable underside, a spire with a capped top and a pit too deep to jump out of -- is carved
-// here, and the six shard anchors are chosen against the finished terrain.
+// The world: one seeded floating island (dirt, teal stone, sand pockets, lava, bedrock, a detached
+// shelf), the six grav-shards, and the loose-sand rule that makes sand pour along gravity.
+import { BLOCK, SOLID, TILE, WORLD_COLS, WORLD_ROWS } from './config.js';
+import { makeNoise, makeRandom } from './random.js';
 
-import { WORLD, AIR, DIRT, STONE, SAND, LAVA, BEDROCK, BLOCKS } from './config.js';
-import { mulberry32, fbm, hash2 } from './random.js';
+const SKY = 0;
+const SHARD_RADIUS = 13;
 
 export class World {
-  constructor(seed = 7) {
-    this.seed = seed | 0;
-    this.w = WORLD.w;
-    this.h = WORLD.h;
-    this.cells = new Uint8Array(this.w * this.h);
-    this.surfaceY = new Int16Array(this.w).fill(-1);
-    this.spots = [];
-    this.spawn = { x: WORLD.cx + 0.5, y: 30 };
+  constructor(seed) {
+    this.seed = seed >>> 0;
+    this.cells = new Uint8Array(WORLD_COLS * WORLD_ROWS);
+    this.top = new Int16Array(WORLD_COLS).fill(-1);
+    this.bottom = new Int16Array(WORLD_COLS).fill(-1);
+    this.shards = [];
+    this.spawn = { x: WORLD_COLS / 2, y: 18 };
     this.generate();
   }
 
-  index(x, y) {
-    return y * this.w + x;
+  index(cx, cy) {
+    return cy * WORLD_COLS + cx;
   }
 
-  inside(x, y) {
-    return x >= 0 && y >= 0 && x < this.w && y < this.h;
+  inBounds(cx, cy) {
+    return cx >= 0 && cy >= 0 && cx < WORLD_COLS && cy < WORLD_ROWS;
   }
 
-  get(x, y) {
-    return this.inside(x, y) ? this.cells[this.index(x, y)] : AIR;
+  get(cx, cy) {
+    return this.inBounds(cx, cy) ? this.cells[this.index(cx, cy)] : SKY;
   }
 
-  set(x, y, id) {
-    if (this.inside(x, y)) this.cells[this.index(x, y)] = id;
+  set(cx, cy, kind) {
+    if (this.inBounds(cx, cy)) this.cells[this.index(cx, cy)] = kind;
   }
 
-  solidAt(x, y) {
-    const block = BLOCKS[this.get(x, y)];
-    return block !== undefined && block.solid === true;
+  isSolid(cx, cy) {
+    return SOLID[this.get(cx, cy)] === true;
   }
 
-  hotAt(x, y) {
-    const block = BLOCKS[this.get(x, y)];
-    return block !== undefined && block.hot === true;
+  isLava(cx, cy) {
+    return this.get(cx, cy) === BLOCK.LAVA;
   }
 
-  /** The air cell a column's walker stands on top of, or -1 for sky. */
-  groundAbove(x) {
-    for (let y = 0; y < this.h; y++) {
-      if (this.solidAt(x, y)) return y;
-    }
-    return -1;
+  cellAtPoint(px, py) {
+    return { cx: Math.floor(px / TILE), cy: Math.floor(py / TILE) };
   }
-
-  // ---------------------------------------------------------------- generation
 
   generate() {
-    const rand = mulberry32((this.seed * 2654435761) >>> 0);
-    const salt = 4001 + this.seed * 31;
-    const { cx, cy, rx, ry } = WORLD;
+    const rnd = makeRandom(this.seed);
+    const wobble = makeNoise(rnd, 3);
+    const left = 6;
+    const right = 53;
 
-    // 1. The island body: an ellipse pushed around by noise, thick in the middle, ragged at the rim.
-    const body = new Uint8Array(this.w * this.h);
-    for (let y = 0; y < this.h; y++) {
-      for (let x = 0; x < this.w; x++) {
-        const nx = (x - cx) / rx;
-        const ny = (y - cy) / ry;
-        const wobble = (fbm(x * 0.085, y * 0.11, salt) - 0.5) * 0.34;
-        if (nx * nx + ny * ny + wobble < 1) body[this.index(x, y)] = 1;
+    for (let x = left; x <= right; x++) {
+      const span = (x - left) / (right - left);
+      const arch = Math.sin(Math.PI * span);
+      const top = Math.round(20 - 4 * arch + wobble(x * 0.35) * 2.6);
+      const bottom = Math.round(25 + 11 * arch + wobble(x * 0.21 + 37) * 3.2);
+      this.top[x] = top;
+      this.bottom[x] = bottom;
+      for (let y = top; y <= bottom; y++) {
+        let kind = BLOCK.STONE;
+        if (y < top + 3) kind = BLOCK.DIRT;
+        if (y >= bottom - 1) kind = BLOCK.BEDROCK;
+        this.set(x, y, kind);
       }
     }
 
-    // 2. Column tops and bottoms, so layers can be measured from the surface outward.
-    const top = new Int16Array(this.w).fill(-1);
-    const bottom = new Int16Array(this.w).fill(-1);
-    for (let x = 0; x < this.w; x++) {
-      for (let y = 0; y < this.h; y++) {
-        if (body[this.index(x, y)] === 1) {
-          if (top[x] < 0) top[x] = y;
-          bottom[x] = y;
+    // Amber sand pockets sitting in the surface soil.
+    for (let n = 0; n < 6; n++) {
+      const x0 = rnd.int(left + 3, right - 6);
+      const width = rnd.int(2, 4);
+      for (let x = x0; x < x0 + width && x <= right; x++) {
+        if (this.top[x] < 0) continue;
+        const depth = rnd.int(1, 3);
+        for (let y = this.top[x]; y < this.top[x] + depth; y++) this.set(x, y, BLOCK.SAND);
+      }
+    }
+
+    // Hollows dug through the stone, so there is something to fall into.
+    for (let n = 0; n < 9; n++) {
+      const cx = rnd.int(left + 4, right - 4);
+      if (this.top[cx] < 0) continue;
+      const cy = rnd.int(this.top[cx] + 5, Math.max(this.top[cx] + 6, this.bottom[cx] - 4));
+      const rx = rnd.range(1.3, 3.4);
+      const ry = rnd.range(1.1, 2.6);
+      for (let y = Math.floor(cy - ry); y <= Math.ceil(cy + ry); y++) {
+        for (let x = Math.floor(cx - rx); x <= Math.ceil(cx + rx); x++) {
+          const dx = (x - cx) / rx;
+          const dy = (y - cy) / ry;
+          if (dx * dx + dy * dy <= 1 && this.get(x, y) !== BLOCK.BEDROCK) this.set(x, y, BLOCK.EMPTY);
         }
       }
     }
 
-    // 3. Materials: grass-coloured dirt crust, teal stone, sand dune pockets, bedrock floor.
-    for (let x = 0; x < this.w; x++) {
-      if (top[x] < 0) continue;
-      const dune = fbm(x * 0.14, 3.3, salt + 90);
-      const sandyColumn = dune > 0.58;
-      for (let y = top[x]; y <= bottom[x]; y++) {
-        const depth = y - top[x];
-        const fromFloor = bottom[x] - y;
-        let id = STONE;
-        if (depth <= 3) id = sandyColumn && depth <= 2 ? SAND : DIRT;
-        else if (depth <= 6 && fbm(x * 0.3, y * 0.3, salt + 7) > 0.62) id = SAND;
-        else if (depth > 10 && fbm(x * 0.22, y * 0.22, salt + 23) > 0.58) id = DIRT;
-        if (fromFloor <= 1) id = BEDROCK;
-        this.set(x, y, id);
-      }
-    }
-
-    // 4. Two lava pools sunk into the crust, in basins walled by stone.
-    this.carveLavaPool(cx - 20, top[cx - 20]);
-    this.carveLavaPool(cx + 17, top[cx + 17]);
-
-    // 5. A hollow chamber in the stone with a shaft down from the surface.
-    const roomX = cx + 4;
-    const roomY = cy + 3;
-    this.carveDisc(roomX, roomY, 3.2, AIR);
-    for (let y = this.surfaceTop(roomX) + 1; y < roomY - 2; y++) {
-      this.set(roomX, y, AIR);
-      this.set(roomX + 1, y, AIR);
-    }
-
-    // 6. An overhang shelf jutting into open sky on the left: its underside is a ceiling to walk.
-    for (let y = cy + 5; y <= cy + 8; y++) {
-      for (let x = cx - 68; x <= cx - 33; x++) {
-        const taper = x < cx - 62 ? AIR : y === cy + 5 ? DIRT : STONE;
-        if (taper !== AIR) this.set(x, y, taper);
-      }
-    }
-
-    // 7. A spire on the right with a wide cap: the cap's underside is a second ceiling.
-    for (let y = 27; y < this.surfaceTop(cx + 25); y++) {
-      for (let x = cx + 24; x <= cx + 27; x++) this.set(x, y, STONE);
-    }
-    for (let x = cx + 19; x <= cx + 33; x++) {
-      this.set(x, 26, STONE);
-      this.set(x, 27, x % 3 === 0 ? DIRT : STONE);
-    }
-
-    // 8. A deep pit: jumpable in, not climbable out while gravity points down.
-    const pitX = cx - 15;
-    const pitTop = this.surfaceTop(pitX);
-    for (let y = pitTop; y < pitTop + 13; y++) {
-      this.set(pitX, y, AIR);
-      this.set(pitX + 1, y, AIR);
-    }
-    this.set(pitX, pitTop + 13, STONE);
-    this.set(pitX + 1, pitTop + 13, STONE);
-
-    // 9. Satellites in the sky, so every side of the island is an edge.
-    this.blob(cx + 35, 31, 5, 3, STONE, salt + 55);
-    this.blob(cx - 37, 41, 4, 2, SAND, salt + 61);
-    this.blob(cx + 12, 15, 3, 2, STONE, salt + 67);
-
-    // 10. A tumbling dune on the right rim: it pours the first time gravity turns sideways.
-    for (let x = cx + 26; x <= cx + 32; x++) {
-      const y = this.surfaceTop(x);
-      if (y < 0) continue;
-      this.set(x, y, SAND);
-      if (hash2(x, 2, salt) > 0.4) this.set(x, y + 1, SAND);
-      if (hash2(x, 3, salt) > 0.55) this.set(x, y - 1, SAND);
-    }
-
-    // 11. A rim of dirt on the shelf and the spire cap so they read as built-up land, not slabs.
-    for (let x = cx - 60; x <= cx - 34; x++) {
-      if (this.get(x, cy + 5) === STONE) this.set(x, cy + 4, DIRT);
-    }
-
-    this.recomputeSurface();
-    this.chooseSpawns(rand);
-  }
-
-  /** Top solid row of a column, or -1. */
-  surfaceTop(x) {
-    for (let y = 0; y < this.h; y++) if (this.solidAt(x, y)) return y;
-    return -1;
-  }
-
-  recomputeSurface() {
-    for (let x = 0; x < this.w; x++) this.surfaceY[x] = this.surfaceTop(x);
-  }
-
-  carveDisc(x, y, r, id) {
-    const r2 = r * r;
-    for (let dy = -Math.ceil(r); dy <= Math.ceil(r); dy++) {
-      for (let dx = -Math.ceil(r); dx <= Math.ceil(r); dx++) {
-        if (dx * dx + dy * dy <= r2) this.set(x + dx, y + dy, id);
-      }
-    }
-  }
-
-  /** A stone-rimmed basin of lava sunk into the crust: a hot floor you can see coming. */
-  carveLavaPool(x, topY) {
-    if (topY < 0) return;
-    const half = 4;
-    for (let dx = -half; dx <= half; dx++) {
-      const rim = Math.abs(dx) === half;
-      for (let dy = 0; dy <= 3; dy++) {
-        if (rim) this.set(x + dx, topY + dy, STONE);
-        else this.set(x + dx, topY + dy, dy === 0 ? AIR : LAVA);
-      }
-      this.set(x + dx, topY + 4, STONE);
-    }
-  }
-
-  blob(x, y, rx, ry, id, salt) {
-    for (let dy = -ry; dy <= ry; dy++) {
-      for (let dx = -rx; dx <= rx; dx++) {
-        const d = (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry);
-        if (d < 1 + (fbm((x + dx) * 0.4, (y + dy) * 0.4, salt) - 0.5) * 0.5) {
-          this.set(x + dx, y + dy, id);
+    // Two lava pools: a hollow lined with molten rock, deep in the island.
+    const pools = [];
+    for (let n = 0; n < 2; n++) {
+      const cx = rnd.int(left + 10, right - 12);
+      const surface = this.top[cx];
+      const py = Math.min(this.bottom[cx] - 4, surface + rnd.int(7, 10));
+      const half = rnd.int(2, 3);
+      for (let x = cx - half; x <= cx + half; x++) {
+        for (let y = py - 2; y <= py; y++) {
+          if (this.get(x, y) === BLOCK.BEDROCK) continue;
+          this.set(x, y, y === py ? BLOCK.LAVA : BLOCK.EMPTY);
         }
       }
+      pools.push({ cx, py });
     }
-    // A dirt cap on a satellite's sky-facing side.
-    for (let dx = -rx; dx <= rx; dx++) {
-      const t = this.surfaceTop(x + dx);
-      if (t >= 0 && Math.abs(x + dx - x) <= rx) this.set(x + dx, t, id === SAND ? SAND : DIRT);
+
+    // A stone shelf floating above the island: its underside is a walkable ceiling when gravity is up.
+    const shelfLeft = 34;
+    const shelfRight = 50;
+    for (let x = shelfLeft; x <= shelfRight; x++) {
+      for (let y = 6; y <= 10; y++) {
+        this.set(x, y, y === 6 ? BLOCK.DIRT : BLOCK.STONE);
+      }
     }
-  }
 
-  /** The six anchors, each chosen against terrain that exists by now. */
-  chooseSpawns(rand) {
-    const { cx, cy } = WORLD;
-    this.spawn = { x: cx + 2.5, y: this.surfaceTop(cx + 2) - 2.2 };
+    // A recess under the island's belly: only the underside walker can stand in it.
+    const bellyX = 22;
+    if (this.bottom[bellyX] > 0) {
+      for (let x = bellyX - 1; x <= bellyX + 1; x++) {
+        const b = this.bottom[x];
+        this.set(x, b - 1, BLOCK.EMPTY);
+        this.set(x, b, BLOCK.EMPTY);
+      }
+    }
 
-    const shardFor = (x, y, tag) => ({
-      x: x + 0.5,
-      y: y + 0.5,
-      tag,
-    });
+    // A deep well with a shard stuck to its far wall: fall sideways down it to reach it.
+    const wellX = 12;
+    for (let y = this.top[wellX] + 1; y <= this.top[wellX] + 9; y++) {
+      this.set(wellX, y, BLOCK.EMPTY);
+      this.set(wellX + 1, y, BLOCK.EMPTY);
+    }
 
-    const pitX = cx - 15;
-    const pitTop = this.surfaceTop(pitX);
-    // Two are out in the open, one is a dig, one sits at the bottom of the pit, and two hang under
-    // ceilings -- the shelf's underside and the spire cap's underside -- which are only floors when
-    // gravity points up.
-    this.spots = [
-      shardFor(cx + 9, this.surfaceTop(cx + 9) - 2, 'surface'),
-      shardFor(cx + 1, this.surfaceTop(cx + 1) - 2, 'surface-west'),
-      shardFor(cx + 5, cy + 3, 'chamber'),
-      shardFor(cx - 52, cy + 9, 'undershelf'),
-      shardFor(cx + 19, 28, 'underspire'),
-      shardFor(pitX, pitTop + 10, 'pit'),
+    this.spawn = { x: (30 + 0.5) * TILE, y: (this.top[30] - 1) * TILE };
+
+    // Six shards: two on the surface side, two in the dark, two on walls that only the twist can reach.
+    this.shards = [];
+    const spots = [
+      { cx: 15, cy: this.top[15] - 1, hint: 'surface' },
+      { cx: 27, cy: this.top[27] + 3, hint: 'dig' },
+      { cx: bellyX, cy: this.bottom[bellyX] - 2, hint: 'under the belly (gravity up)' },
+      { cx: wellX, cy: this.top[wellX] + 5, hint: 'down the well (gravity sideways)' },
+      { cx: 42, cy: 11, hint: 'under the shelf (gravity up)' },
+      { cx: Math.min(right - 1, pools[0].cx + 6), cy: pools[0].py, hint: 'beside the lava' },
     ];
-    void rand;
+    for (const spot of spots) {
+      if (!this.inBounds(spot.cx, spot.cy)) continue;
+      this.set(spot.cx, spot.cy, BLOCK.EMPTY);
+      this.shards.push({
+        cx: spot.cx,
+        cy: spot.cy,
+        x: (spot.cx + 0.5) * TILE,
+        y: (spot.cy + 0.5) * TILE,
+        hint: spot.hint,
+        taken: false,
+        bob: this.shards.length * 0.9,
+      });
+    }
+    // The shard under the shelf needs the shelf intact above it, so no carving happened there.
+    this.shards[4].x = (42 + 0.5) * TILE;
+    this.shards[4].y = 11.6 * TILE;
+  }
+
+  shardNear(px, py) {
+    for (const shard of this.shards) {
+      if (shard.taken) continue;
+      const dx = shard.x - px;
+      const dy = shard.y - py;
+      if (dx * dx + dy * dy <= SHARD_RADIUS * SHARD_RADIUS) return shard;
+    }
+    return null;
+  }
+
+  resetShards() {
+    for (const shard of this.shards) shard.taken = false;
+  }
+
+  // Loose sand slides one cell along gravity when the cell it should rest on is empty. Sand nearest
+  // the destination moves first, so a whole column shifts a cell per tick instead of telescoping.
+  stepSand(gravity) {
+    const g = gravity.dir;
+    const moving = [];
+    for (let y = 0; y < WORLD_ROWS; y++) {
+      for (let x = 0; x < WORLD_COLS; x++) {
+        if (this.cells[this.index(x, y)] === BLOCK.SAND) moving.push(x, y);
+      }
+    }
+    const order = [];
+    for (let i = 0; i < moving.length; i += 2) {
+      const x = moving[i];
+      const y = moving[i + 1];
+      order.push({ x, y, key: x * g.x + y * g.y });
+    }
+    order.sort((a, b) => b.key - a.key);
+    let moved = false;
+    for (const cell of order) {
+      if (this.get(cell.x, cell.y) !== BLOCK.SAND) continue;
+      const tx = cell.x + g.x;
+      const ty = cell.y + g.y;
+      if (!this.inBounds(tx, ty)) continue;
+      if (this.get(tx, ty) !== BLOCK.EMPTY) continue;
+      this.set(cell.x, cell.y, BLOCK.EMPTY);
+      this.set(tx, ty, BLOCK.SAND);
+      moved = true;
+    }
+    return moved;
   }
 }

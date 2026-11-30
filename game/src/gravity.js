@@ -1,58 +1,49 @@
-// The twist's arithmetic, kept in one place: the four gravity directions, the clockwise turn a
-// placement causes, the two screen-relative axes that follow from it, and the camera roll that
-// keeps gravity pointing down the screen.
+// The twist, kept in one place: gravity is a 4-way direction that steps clockwise every time the
+// player places a block. Everything that falls reads its direction from here, and the camera angle
+// and HUD compass are derived from the same counter so they can never disagree with the physics.
+import { GRAVITY } from './config.js';
 
-/** In turn order. A placement moves gravity one step along this list: down, left, up, right. */
-export const GRAVITY = [
-  { index: 0, name: 'down', x: 0, y: 1 },
-  { index: 1, name: 'left', x: -1, y: 0 },
-  { index: 2, name: 'up', x: 0, y: -1 },
-  { index: 3, name: 'right', x: 1, y: 0 },
-];
+export class Gravity {
+  constructor() {
+    this.reset();
+  }
 
-export const DEFAULT_GRAVITY = 0;
+  reset() {
+    this.turns = 0;
+    this.index = 0;
+    this.dir = GRAVITY[0];
+  }
 
-export function gravityOf(index) {
-  return GRAVITY[((index % 4) + 4) % 4];
-}
+  rotate() {
+    this.turns += 1;
+    this.index = (this.index + 1) % GRAVITY.length;
+    this.dir = GRAVITY[this.index];
+    return this.dir;
+  }
 
-/** Down -> left -> up -> right -> down: the clockwise turn on screen. */
-export function turnClockwise(index) {
-  return (index + 1) % 4;
-}
+  // Used by the screenshot scenes, which need a known direction without any placement history.
+  setIndex(index) {
+    this.turns = ((index % 4) + 4) % 4;
+    this.index = this.turns;
+    this.dir = GRAVITY[this.index];
+  }
 
-/**
- * The screen axes inside a world where gravity is `g`.
- * `right` is the world direction that reads as screen-right; `up` is against gravity.
- */
-export function screenAxes(g) {
-  return {
-    right: { x: g.y, y: -g.x },
-    up: { x: -g.x, y: -g.y },
-  };
-}
+  // Screen-right and screen-up as world vectors, so controls stay screen-relative.
+  get right() {
+    return { x: this.dir.y, y: -this.dir.x };
+  }
 
-/** The camera roll that puts a world direction onto screen-down, in radians. */
-export function cameraRoll(index) {
-  return (-index * Math.PI) / 2;
-}
+  get up() {
+    return { x: -this.dir.x, y: -this.dir.y };
+  }
 
-/** Unit heading of a screen-space arrow for a world direction, with the camera rolled by `roll`. */
-export function rolledHeading(v, roll) {
-  const cos = Math.cos(roll);
-  const sin = Math.sin(roll);
-  return { x: v.x * cos - v.y * sin, y: v.x * sin + v.y * cos };
-}
+  // The camera turns the world so gravity draws downward; one quarter-turn per placement.
+  get cameraAngle() {
+    return (-this.turns * Math.PI) / 2;
+  }
 
-/** Shortest signed difference between two angles, in (-PI, PI]. */
-export function angleDelta(from, to) {
-  let d = (to - from) % (Math.PI * 2);
-  if (d > Math.PI) d -= Math.PI * 2;
-  if (d < -Math.PI) d += Math.PI * 2;
-  return d;
-}
-
-/** Roll the current camera angle toward a target along the short way. */
-export function approachAngle(from, to, rate, dt) {
-  return from + angleDelta(from, to) * Math.min(1, rate * dt);
+  // The compass arrow lives in screen space; it swings a quarter-turn clockwise each placement.
+  get compassAngle() {
+    return Math.PI / 2 + (this.turns * Math.PI) / 2;
+  }
 }

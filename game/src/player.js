@@ -1,156 +1,134 @@
-// The walker. It is always upright on screen, so its world-space box turns with the camera: tall
-// when gravity is vertical, wide when gravity is sideways. Movement is screen-relative and every
-// step of it goes through cell collision against the current gravity.
-
-import { TUNING } from './config.js';
-import { screenAxes } from './gravity.js';
-
-const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+// The digger: AABB physics against the voxel grid, driven in screen space. Walk along gravity's
+// perpendicular, jump against gravity, and land on whatever surface gravity currently points at.
+import { FALL_ACCEL, JUMP_SPEED, MAX_FALL, PLAYER_H, PLAYER_W, TILE, WALK_SPEED } from './config.js';
 
 export class Player {
-  constructor(x, y) {
-    this.x = x;
-    this.y = y;
+  constructor() {
+    this.reset({ x: 30 * TILE, y: 18 * TILE });
+  }
+
+  reset(spawn) {
+    this.x = spawn.x;
+    this.y = spawn.y;
     this.vx = 0;
     this.vy = 0;
-    this.onGround = false;
-    this.coyote = 0;
-    this.jumpBuffer = 0;
+    this.grounded = false;
     this.face = 1;
-    this.stepPhase = 0;
-    this.hurtFlash = 0;
+    this.step = 0;
+    this.squash = 0;
   }
 
-  /** World half-extents for a gravity direction: the body keeps its on-screen size. */
-  extents(g) {
-    const sideways = Math.abs(g.x) > 0.5;
-    return sideways
-      ? { hx: TUNING.halfTall, hy: TUNING.halfWide }
-      : { hx: TUNING.halfWide, hy: TUNING.halfTall };
-  }
-
-  respawn(x, y) {
-    this.x = x;
-    this.y = y;
-    this.vx = 0;
-    this.vy = 0;
-    this.onGround = false;
-    this.coyote = 0;
-    this.jumpBuffer = 0;
-  }
-
-  /** A jump press is remembered briefly so a press just before landing still fires. */
-  pressJump() {
-    this.jumpBuffer = 0.14;
-  }
-
-  update(dt, world, g, moveX) {
-    const axes = screenAxes(g);
-    const right = axes.right;
-    const { hx, hy } = this.extents(g);
-
-    let alongRight = this.vx * right.x + this.vy * right.y;
-    let alongGravity = this.vx * g.x + this.vy * g.y;
-
-    const wish = clamp(moveX, -1, 1) * TUNING.moveSpeed;
-    const rate = Math.abs(moveX) > 0.01 ? TUNING.accel : TUNING.friction;
-    alongRight += clamp(wish - alongRight, -rate * dt, rate * dt);
-    if (Math.abs(moveX) > 0.01) this.face = moveX > 0 ? 1 : -1;
-
-    alongGravity = Math.min(alongGravity + TUNING.gravity * dt, TUNING.maxFall);
-
-    this.coyote = this.onGround ? 0.1 : Math.max(0, this.coyote - dt);
-    this.jumpBuffer = Math.max(0, this.jumpBuffer - dt);
-    if (this.jumpBuffer > 0 && this.coyote > 0) {
-      alongGravity = -TUNING.jump;
-      this.jumpBuffer = 0;
-      this.coyote = 0;
-      this.onGround = false;
-      this.jumped = true;
-    } else {
-      this.jumped = false;
-    }
-
-    this.vx = right.x * alongRight + g.x * alongGravity;
-    this.vy = right.y * alongRight + g.y * alongGravity;
-
-    this.moveAxis(world, 'x', this.vx * dt, hx, hy);
-    this.moveAxis(world, 'y', this.vy * dt, hx, hy);
-
-    // Resting on a floor that faces against gravity?
-    const probe = 0.07;
-    this.onGround = this.overlapsSolid(world, this.x + g.x * probe, this.y + g.y * probe, hx, hy);
-    if (this.onGround) {
-      // Kill the leftover gravity velocity so the body does not jitter on the surface.
-      const vg = this.vx * g.x + this.vy * g.y;
-      if (vg > 0) {
-        this.vx -= g.x * vg;
-        this.vy -= g.y * vg;
-      }
-    }
-
-    if (Math.abs(alongRight) > 0.6 && this.onGround) this.stepPhase += dt * 12;
-    else this.stepPhase = 0;
-  }
-
-  /** Whole player is inside a solid: used for stuck bodies after a gravity turn. */
-  stuckIn(world, g) {
-    const { hx, hy } = this.extents(g);
-    return this.overlapsSolid(world, this.x, this.y, hx, hy);
-  }
-
-  overlapsSolid(world, cx, cy, hx, hy) {
-    const eps = 0.002;
-    const x0 = Math.floor(cx - hx + eps);
-    const x1 = Math.floor(cx + hx - eps);
-    const y0 = Math.floor(cy - hy + eps);
-    const y1 = Math.floor(cy + hy - eps);
-    for (let y = y0; y <= y1; y++) {
-      for (let x = x0; x <= x1; x++) {
-        if (world.solidAt(x, y)) return true;
+  collidesAt(world, x, y) {
+    const inset = 1;
+    const left = Math.floor((x - PLAYER_W / 2 + inset) / TILE);
+    const right = Math.floor((x + PLAYER_W / 2 - inset) / TILE);
+    const top = Math.floor((y - PLAYER_H / 2 + inset) / TILE);
+    const bottom = Math.floor((y + PLAYER_H / 2 - inset) / TILE);
+    for (let cy = top; cy <= bottom; cy++) {
+      for (let cx = left; cx <= right; cx++) {
+        if (world.isSolid(cx, cy)) return true;
       }
     }
     return false;
   }
 
-  moveAxis(world, axis, amount, hx, hy) {
-    if (amount === 0) return;
-    this[axis] += amount;
-    const xs = [Math.floor(this.x - hx + 0.002), Math.floor(this.x + hx - 0.002)];
-    const ys = [Math.floor(this.y - hy + 0.002), Math.floor(this.y + hy - 0.002)];
+  overlapsCell(cx, cy) {
+    const left = cx * TILE;
+    const top = cy * TILE;
+    return (
+      this.x + PLAYER_W / 2 > left &&
+      this.x - PLAYER_W / 2 < left + TILE &&
+      this.y + PLAYER_H / 2 > top &&
+      this.y - PLAYER_H / 2 < top + TILE
+    );
+  }
 
-    if (axis === 'x') {
-      if (amount > 0) {
-        let hit = Infinity;
-        for (let y = ys[0]; y <= ys[1]; y++) if (world.solidAt(xs[1], y)) hit = Math.min(hit, xs[1]);
-        if (hit !== Infinity) {
-          this.x = hit - hx - 0.001;
-          this.vx = 0;
-        }
-      } else {
-        let hit = -Infinity;
-        for (let y = ys[0]; y <= ys[1]; y++) if (world.solidAt(xs[0], y)) hit = Math.max(hit, xs[0]);
-        if (hit !== -Infinity) {
-          this.x = hit + 1 + hx + 0.001;
-          this.vx = 0;
-        }
-      }
-    } else {
-      if (amount > 0) {
-        let hit = Infinity;
-        for (let x = xs[0]; x <= xs[1]; x++) if (world.solidAt(x, ys[1])) hit = Math.min(hit, ys[1]);
-        if (hit !== Infinity) {
-          this.y = hit - hy - 0.001;
-          this.vy = 0;
-        }
-      } else {
-        let hit = -Infinity;
-        for (let x = xs[0]; x <= xs[1]; x++) if (world.solidAt(x, ys[0])) hit = Math.max(hit, ys[0]);
-        if (hit !== -Infinity) {
-          this.y = hit + 1 + hy + 0.001;
-          this.vy = 0;
-        }
-      }
+  // One world axis of motion, snapped out of the tile it hit. Returns true on contact.
+  moveAxis(world, dx, dy, gravity) {
+    const beforeX = this.x;
+    const beforeY = this.y;
+    this.x += dx;
+    this.y += dy;
+    if (!this.collidesAt(world, this.x, this.y)) return false;
+
+    if (dx !== 0) {
+      const edge = dx > 0
+        ? Math.floor((this.x + PLAYER_W / 2) / TILE) * TILE
+        : Math.ceil((this.x - PLAYER_W / 2) / TILE) * TILE;
+      this.x = dx > 0 ? edge - PLAYER_W / 2 - 0.01 : edge + PLAYER_W / 2 + 0.01;
+      this.vx = 0;
+      if (dx * gravity.dir.x > 0) this.grounded = true;
     }
+    if (dy !== 0) {
+      const edge = dy > 0
+        ? Math.floor((this.y + PLAYER_H / 2) / TILE) * TILE
+        : Math.ceil((this.y - PLAYER_H / 2) / TILE) * TILE;
+      this.y = dy > 0 ? edge - PLAYER_H / 2 - 0.01 : edge + PLAYER_H / 2 + 0.01;
+      this.vy = 0;
+      if (dy * gravity.dir.y > 0) this.grounded = true;
+    }
+    if (this.collidesAt(world, this.x, this.y)) {
+      this.x = beforeX;
+      this.y = beforeY;
+    }
+    return true;
+  }
+
+  // A one-tile ledge should be climbable without jumping: lift a little against gravity and retry.
+  stepUp(world, gravity, dx, dy) {
+    const lift = 11;
+    const nx = this.x + gravity.up.x * lift;
+    const ny = this.y + gravity.up.y * lift;
+    if (this.collidesAt(world, nx, ny) || this.collidesAt(world, nx + dx, ny + dy)) return false;
+    this.x = nx;
+    this.y = ny;
+    this.moveAxis(world, dx, dy, gravity);
+    return true;
+  }
+
+  update(world, gravity, input, dt) {
+    const dir = gravity.dir;
+    const right = gravity.right;
+    const up = gravity.up;
+
+    // Walk: steer the velocity component along screen-right toward the key input.
+    const wanted = input.axis * WALK_SPEED;
+    const along = this.vx * right.x + this.vy * right.y;
+    const next = along + (wanted - along) * Math.min(1, dt * 12);
+    this.vx += (next - along) * right.x;
+    this.vy += (next - along) * right.y;
+    if (input.axis !== 0) this.face = input.axis;
+
+    if (input.jump && this.grounded) {
+      this.vx += up.x * JUMP_SPEED;
+      this.vy += up.y * JUMP_SPEED;
+      this.grounded = false;
+      this.squash = 1;
+    }
+
+    // Gravity, capped so a long fall stays controllable.
+    const fallen = this.vx * dir.x + this.vy * dir.y;
+    const fallenNext = Math.min(fallen + FALL_ACCEL * dt, MAX_FALL);
+    this.vx += (fallenNext - fallen) * dir.x;
+    this.vy += (fallenNext - fallen) * dir.y;
+
+    this.grounded = false;
+    const dx = this.vx * dt;
+    const dy = this.vy * dt;
+    if (dx !== 0 && this.moveAxis(world, dx, 0, gravity) && input.axis !== 0 && right.x !== 0) {
+      this.stepUp(world, gravity, dx, 0);
+    }
+    if (dy !== 0 && this.moveAxis(world, 0, dy, gravity) && input.axis !== 0 && right.y !== 0) {
+      this.stepUp(world, gravity, 0, dy);
+    }
+
+    // A rest check, so standing still still counts as grounded (and still allows a jump).
+    if (!this.grounded && this.collidesAt(world, this.x + dir.x * 0.8, this.y + dir.y * 0.8)) {
+      this.grounded = true;
+    }
+
+    const walking = Math.abs(along);
+    this.step += dt * walking * 0.05;
+    this.squash = Math.max(0, this.squash - dt * 4);
   }
 }
